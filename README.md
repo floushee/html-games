@@ -4,8 +4,10 @@ A collection of browser-based games built with vanilla HTML, CSS, and JavaScript
 
 ## Games
 
-- **[Vampy's Hug Catch](vamp-plays-catch/)** - A catch game starring a friendly vampire.
+| Game | Play |
+|------|------|
+| Vampy's Hug Catch | [Play](https://floushee.github.io/html-games/vamp-plays-catch/) |
 
 ## How to Play
 
-Open any game's `index.html` in a browser. No build tools or dependencies required.
+Click a **Play** link above, or clone the repo and open any game's `index.html` in a browser. No build tools or dependencies required.
