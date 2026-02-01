@@ -1,0 +1,1290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Vampy's Hug Catch!</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+  background: #1a0a2e;
+  width: 100%;
+  height: 100%;
+  font-family: 'Courier New', monospace;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+canvas {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  border: 3px solid #6a1b9a;
+  border-radius: 6px;
+  box-shadow: 0 0 30px rgba(156, 39, 176, 0.4);
+}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Scale factor - 1.5x is the sweet spot between 1x and 2x
+const SCALE = 1.5;
+const TILE = 16;
+const MAP_W = 44, MAP_H = 28;
+
+// Internal (logical) resolution
+let LW, LH;
+// Canvas (display) resolution
+let DW, DH;
+
+function resizeCanvas() {
+  // Canvas sized exactly to fit the map
+  DW = Math.floor(MAP_W * TILE * SCALE);
+  DH = Math.floor(MAP_H * TILE * SCALE);
+  // Make even
+  DW = DW - (DW % 2);
+  DH = DH - (DH % 2);
+  canvas.width = DW;
+  canvas.height = DH;
+  canvas.style.width = DW + 'px';
+  canvas.style.height = DH + 'px';
+  // Logical size = map size (entire map visible)
+  LW = MAP_W * TILE;
+  LH = MAP_H * TILE;
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+// ---- Audio system (Web Audio API, procedural) ----
+let audioCtx = null;
+let musicGain = null;
+let musicPlaying = false;
+
+function initAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  musicGain = audioCtx.createGain();
+  musicGain.gain.value = 0.45;
+  musicGain.connect(audioCtx.destination);
+}
+
+function playNote(freq, duration, type, vol, dest) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type || 'sine';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(vol || 0.15, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+  osc.connect(gain);
+  gain.connect(dest || audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + duration);
+}
+
+function sfxHug() {
+  if (!audioCtx) return;
+  playNote(523, 0.12, 'sine', 0.2);
+  setTimeout(() => playNote(659, 0.12, 'sine', 0.2), 60);
+  setTimeout(() => playNote(784, 0.2, 'sine', 0.25), 120);
+  setTimeout(() => playNote(1047, 0.3, 'sine', 0.15), 200);
+}
+
+function sfxHurt() {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+  osc.frequency.exponentialRampToValueAtTime(100, audioCtx.currentTime + 0.3);
+  gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.35);
+}
+
+function sfxLevelComplete() {
+  if (!audioCtx) return;
+  const notes = [523, 659, 784, 1047, 784, 1047, 1319];
+  notes.forEach((n, i) => {
+    setTimeout(() => playNote(n, 0.25, 'sine', 0.2), i * 120);
+  });
+}
+
+function sfxGameOver() {
+  if (!audioCtx) return;
+  const notes = [392, 349, 330, 262];
+  notes.forEach((n, i) => {
+    setTimeout(() => playNote(n, 0.4, 'triangle', 0.15), i * 200);
+  });
+}
+
+function sfxStart() {
+  if (!audioCtx) return;
+  playNote(262, 0.1, 'sine', 0.15);
+  setTimeout(() => playNote(330, 0.1, 'sine', 0.15), 80);
+  setTimeout(() => playNote(392, 0.15, 'sine', 0.2), 160);
+}
+
+// Spooky background music
+let musicInterval = null;
+function startMusic() {
+  if (!audioCtx || musicPlaying) return;
+  musicPlaying = true;
+
+  const drone = audioCtx.createOscillator();
+  const droneGain = audioCtx.createGain();
+  drone.type = 'sawtooth';
+  drone.frequency.value = 65.4;
+  droneGain.gain.value = 0.08;
+  drone.connect(droneGain);
+  const droneFilter = audioCtx.createBiquadFilter();
+  droneFilter.type = 'lowpass';
+  droneFilter.frequency.value = 200;
+  droneGain.connect(droneFilter);
+  droneFilter.connect(musicGain);
+  drone.start();
+
+  const sub = audioCtx.createOscillator();
+  const subGain = audioCtx.createGain();
+  sub.type = 'sine';
+  sub.frequency.value = 32.7;
+  subGain.gain.value = 0.15;
+  sub.connect(subGain);
+  subGain.connect(musicGain);
+  sub.start();
+
+  const drone2 = audioCtx.createOscillator();
+  const drone2Gain = audioCtx.createGain();
+  drone2.type = 'triangle';
+  drone2.frequency.value = 77.8;
+  drone2Gain.gain.value = 0.06;
+  drone2.connect(drone2Gain);
+  drone2Gain.connect(musicGain);
+  drone2.start();
+
+  const lfo = audioCtx.createOscillator();
+  const lfoGain = audioCtx.createGain();
+  lfo.type = 'sine';
+  lfo.frequency.value = 0.4;
+  lfoGain.gain.value = 5;
+  lfo.connect(lfoGain);
+  lfoGain.connect(drone.frequency);
+  lfo.start();
+
+  const melody = [
+    523, 622, 523, 466, 0, 523, 587, 698,
+    622, 523, 466, 392, 0, 466, 523, 622,
+    784, 698, 622, 523, 0, 622, 698, 784,
+    622, 523, 466, 392, 349, 392, 466, 0,
+    392, 466, 523, 622, 698, 622, 523, 466,
+    392, 349, 330, 349, 0, 392, 466, 523
+  ];
+  let noteIdx = 0;
+
+  let beatIdx = 0;
+  setInterval(() => {
+    if (!audioCtx) return;
+    const kick = audioCtx.createOscillator();
+    const kickGain = audioCtx.createGain();
+    kick.type = 'sine';
+    kick.frequency.setValueAtTime(120, audioCtx.currentTime);
+    kick.frequency.exponentialRampToValueAtTime(30, audioCtx.currentTime + 0.15);
+    kickGain.gain.setValueAtTime(0.18, audioCtx.currentTime);
+    kickGain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+    kick.connect(kickGain);
+    kickGain.connect(musicGain);
+    kick.start();
+    kick.stop(audioCtx.currentTime + 0.25);
+    if (beatIdx % 4 === 0) {
+      setTimeout(() => {
+        if (!audioCtx) return;
+        const k2 = audioCtx.createOscillator();
+        const k2g = audioCtx.createGain();
+        k2.type = 'sine';
+        k2.frequency.setValueAtTime(100, audioCtx.currentTime);
+        k2.frequency.exponentialRampToValueAtTime(25, audioCtx.currentTime + 0.12);
+        k2g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+        k2g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.15);
+        k2.connect(k2g);
+        k2g.connect(musicGain);
+        k2.start();
+        k2.stop(audioCtx.currentTime + 0.2);
+      }, 180);
+    }
+    beatIdx++;
+  }, 450);
+
+  musicInterval = setInterval(() => {
+    if (!audioCtx) return;
+    const freq = melody[noteIdx % melody.length];
+    if (freq > 0) {
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = (noteIdx % 3 === 0) ? 'square' : 'triangle';
+      osc.frequency.value = freq;
+      const filt = audioCtx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = 1500;
+      g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(musicGain);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.55);
+      if (noteIdx % 2 === 0) {
+        const h = audioCtx.createOscillator();
+        const hg = audioCtx.createGain();
+        h.type = 'sine';
+        h.frequency.value = freq * 0.794;
+        hg.gain.setValueAtTime(0.05, audioCtx.currentTime);
+        hg.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
+        h.connect(hg);
+        hg.connect(musicGain);
+        h.start();
+        h.stop(audioCtx.currentTime + 0.45);
+      }
+      if (noteIdx % 4 === 0) {
+        const t = audioCtx.createOscillator();
+        const tg = audioCtx.createGain();
+        t.type = 'sine';
+        t.frequency.value = freq * 2;
+        tg.gain.setValueAtTime(0.06, audioCtx.currentTime);
+        tg.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.6);
+        t.connect(tg);
+        tg.connect(musicGain);
+        t.start();
+        t.stop(audioCtx.currentTime + 0.65);
+      }
+    }
+    if (noteIdx % 4 === 0 && freq > 0) {
+      const b = audioCtx.createOscillator();
+      const bg = audioCtx.createGain();
+      b.type = 'triangle';
+      b.frequency.value = freq / 4;
+      bg.gain.setValueAtTime(0.1, audioCtx.currentTime);
+      bg.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
+      b.connect(bg);
+      bg.connect(musicGain);
+      b.start();
+      b.stop(audioCtx.currentTime + 0.45);
+    }
+    noteIdx++;
+  }, 280);
+}
+
+// ---- Color palette ----
+const C = {
+  skin: '#fdd', skinDark: '#e8b', hair: '#222',
+  cape: '#8b00c8', capeDark: '#5a0080', capeInner: '#c850f0',
+  eye: '#f44', white: '#fff', fang: '#fff', blush: '#f9a', bow: '#ff69b4',
+  hSkin: '#ffe0bd',
+  hHair: ['#f5d142','#c97232','#e87040','#8b5e3c'],
+  hShirt: ['#4fc3f7','#81c784','#ffb74d','#f06292','#ba68c8'],
+  hPants: '#5d7abf',
+  grass1: '#2d5a1e', grass2: '#3a7228', grass3: '#4a8a35',
+  flower1: '#ff6b9d', flower2: '#ffd700', flower3: '#87ceeb', flower4: '#ff9ff3',
+  tree1: '#1a4010', tree2: '#2d6a1e',
+  trunk: '#6b4423', trunkDark: '#4a2f15',
+  path: '#8b7355', pathLight: '#a08868',
+  water: '#3a7bd5', waterLight: '#64b5f6',
+  rock: '#808080', rockLight: '#a0a0a0', rockDark: '#606060',
+  fence: '#c8a870', fenceDark: '#a08050',
+  mushroom: '#e74c3c', mushroomDot: '#fff', mushroomStem: '#f0e0d0',
+};
+
+// ---- VAMPY sprite ----
+function drawVampy(x, y, frame, dir, hurt) {
+  const s = 2;
+  ctx.save();
+  if (hurt) { ctx.globalAlpha = 0.5 + Math.sin(frame * 0.5) * 0.3; }
+  if (dir < 0) {
+    ctx.translate(x + 16, y);
+    ctx.scale(-1, 1);
+    x = 0; y = 0;
+  }
+  const capeWave = Math.sin(frame * 0.15) * 1.5;
+  ctx.fillStyle = C.cape;
+  ctx.fillRect(x - 2*s, y + 5*s, 2*s, 10*s);
+  ctx.fillRect(x + 10*s, y + 5*s, 2*s, 10*s);
+  ctx.fillStyle = C.capeDark;
+  ctx.fillRect(x - 2*s + capeWave, y + 12*s, 2*s, 4*s);
+  ctx.fillRect(x + 10*s - capeWave, y + 12*s, 2*s, 4*s);
+  ctx.fillStyle = C.capeInner;
+  ctx.fillRect(x - 1*s, y + 6*s, 1*s, 8*s);
+  ctx.fillRect(x + 10*s, y + 6*s, 1*s, 8*s);
+  ctx.fillStyle = C.hair;
+  ctx.fillRect(x + 0*s, y - 1*s, 10*s, 4*s);
+  ctx.fillRect(x - 1*s, y + 0*s, 1*s, 5*s);
+  ctx.fillRect(x + 10*s, y + 0*s, 1*s, 5*s);
+  ctx.fillRect(x - 1*s, y - 2*s, 2*s, 1*s);
+  ctx.fillRect(x + 9*s, y - 2*s, 2*s, 1*s);
+  ctx.fillStyle = C.skin;
+  ctx.fillRect(x + 1*s, y + 2*s, 8*s, 7*s);
+  ctx.fillRect(x + 0*s, y + 3*s, 10*s, 5*s);
+  ctx.fillStyle = C.white;
+  ctx.fillRect(x + 2*s, y + 4*s, 3*s, 2.5*s);
+  ctx.fillRect(x + 6*s, y + 4*s, 3*s, 2.5*s);
+  const blink = Math.sin(frame * 0.08) > 0.95;
+  if (blink) {
+    ctx.fillStyle = C.hair;
+    ctx.fillRect(x + 2*s, y + 5*s, 3*s, 0.5*s);
+    ctx.fillRect(x + 6*s, y + 5*s, 3*s, 0.5*s);
+  } else {
+    ctx.fillStyle = C.eye;
+    ctx.fillRect(x + 3*s, y + 4.5*s, 2*s, 2*s);
+    ctx.fillRect(x + 7*s, y + 4.5*s, 2*s, 2*s);
+    ctx.fillStyle = C.white;
+    ctx.fillRect(x + 3.5*s, y + 4.5*s, 0.8*s, 0.8*s);
+    ctx.fillRect(x + 7.5*s, y + 4.5*s, 0.8*s, 0.8*s);
+  }
+  ctx.fillStyle = C.blush;
+  ctx.globalAlpha = hurt ? 0.2 : 0.5;
+  ctx.fillRect(x + 1*s, y + 6*s, 2*s, 1*s);
+  ctx.fillRect(x + 8*s, y + 6*s, 2*s, 1*s);
+  ctx.globalAlpha = hurt ? (0.5 + Math.sin(frame * 0.5) * 0.3) : 1;
+  ctx.fillStyle = C.skinDark;
+  ctx.fillRect(x + 3.5*s, y + 7.5*s, 3*s, 0.5*s);
+  ctx.fillStyle = C.fang;
+  ctx.fillRect(x + 3.5*s, y + 7.5*s, 0.5*s, 1*s);
+  ctx.fillRect(x + 6*s, y + 7.5*s, 0.5*s, 1*s);
+  ctx.fillStyle = C.bow;
+  ctx.fillRect(x + 7*s, y + 0*s, 3*s, 2*s);
+  ctx.fillRect(x + 8*s, y - 0.5*s, 1*s, 3*s);
+  ctx.fillStyle = C.cape;
+  ctx.fillRect(x + 2*s, y + 9*s, 6*s, 5*s);
+  ctx.fillStyle = C.capeInner;
+  ctx.fillRect(x + 3*s, y + 9*s, 4*s, 1*s);
+  ctx.fillStyle = C.bow;
+  ctx.fillRect(x + 1*s, y + 13.5*s, 8*s, 1*s);
+  ctx.fillRect(x + 2*s, y + 14*s, 6*s, 0.5*s);
+  const armWave = Math.sin(frame * 0.12) * 1;
+  ctx.fillStyle = C.skin;
+  ctx.fillRect(x + 0*s, y + 9*s + armWave, 2*s, 4*s);
+  ctx.fillRect(x + 8*s, y + 9*s - armWave, 2*s, 4*s);
+  const walk = Math.sin(frame * 0.2) * 1.5;
+  ctx.fillStyle = C.skin;
+  ctx.fillRect(x + 3*s, y + 14*s + walk, 2*s, 2*s);
+  ctx.fillRect(x + 6*s, y + 14*s - walk, 2*s, 2*s);
+  ctx.fillStyle = C.hair;
+  ctx.fillRect(x + 2.5*s, y + 15.5*s + walk, 2.5*s, 1*s);
+  ctx.fillRect(x + 5.5*s, y + 15.5*s - walk, 2.5*s, 1*s);
+  ctx.restore();
+}
+
+// ---- Human sprite ----
+function drawHuman(x, y, frame, hairColor, shirtColor, dir) {
+  const s = 2;
+  ctx.save();
+  if (dir < 0) { ctx.translate(x + 14, y); ctx.scale(-1, 1); x = 0; y = 0; }
+  ctx.fillStyle = hairColor;
+  ctx.fillRect(x + 1*s, y + 0*s, 6*s, 3*s);
+  ctx.fillRect(x + 0*s, y + 1*s, 1*s, 3*s);
+  ctx.fillRect(x + 7*s, y + 1*s, 1*s, 2*s);
+  ctx.fillStyle = C.hSkin;
+  ctx.fillRect(x + 1*s, y + 2*s, 6*s, 5*s);
+  ctx.fillRect(x + 0.5*s, y + 3*s, 7*s, 3*s);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(x + 2*s, y + 3.5*s, 1.5*s, 1.5*s);
+  ctx.fillRect(x + 5*s, y + 3.5*s, 1.5*s, 1.5*s);
+  ctx.fillStyle = C.white;
+  ctx.fillRect(x + 2.3*s, y + 3.5*s, 0.6*s, 0.6*s);
+  ctx.fillRect(x + 5.3*s, y + 3.5*s, 0.6*s, 0.6*s);
+  ctx.fillStyle = '#d4967a';
+  ctx.fillRect(x + 3*s, y + 5.5*s, 2*s, 0.5*s);
+  ctx.fillStyle = shirtColor;
+  ctx.fillRect(x + 1.5*s, y + 7*s, 5*s, 4*s);
+  const armSwing = Math.sin(frame * 0.15) * 1;
+  ctx.fillStyle = C.hSkin;
+  ctx.fillRect(x + 0*s, y + 7*s + armSwing, 1.5*s, 3*s);
+  ctx.fillRect(x + 6.5*s, y + 7*s - armSwing, 1.5*s, 3*s);
+  ctx.fillStyle = C.hPants;
+  ctx.fillRect(x + 2*s, y + 11*s, 4*s, 2*s);
+  const walk = Math.sin(frame * 0.18) * 1.2;
+  ctx.fillStyle = C.hSkin;
+  ctx.fillRect(x + 2*s, y + 12.5*s + walk, 1.5*s, 2*s);
+  ctx.fillRect(x + 4.5*s, y + 12.5*s - walk, 1.5*s, 2*s);
+  ctx.fillStyle = '#8B4513';
+  ctx.fillRect(x + 1.5*s, y + 14*s + walk, 2*s, 1*s);
+  ctx.fillRect(x + 4*s, y + 14*s - walk, 2*s, 1*s);
+  ctx.restore();
+}
+
+// ---- Priest sprite ----
+function drawPriest(x, y, frame, dir, angry) {
+  const s = 2;
+  ctx.save();
+  if (dir < 0) { ctx.translate(x + 14, y); ctx.scale(-1, 1); x = 0; y = 0; }
+  ctx.fillStyle = '#111';
+  ctx.fillRect(x + 1*s, y - 3*s, 6*s, 4*s);
+  ctx.fillRect(x + 0*s, y + 0*s, 8*s, 1.5*s);
+  ctx.fillStyle = '#ffe0bd';
+  ctx.fillRect(x + 1*s, y + 1.5*s, 6*s, 5*s);
+  ctx.fillRect(x + 0.5*s, y + 2.5*s, 7*s, 3*s);
+  if (angry) {
+    ctx.fillStyle = '#333';
+    ctx.fillRect(x + 1.5*s, y + 2.5*s, 2*s, 0.5*s);
+    ctx.fillRect(x + 4.5*s, y + 2.5*s, 2*s, 0.5*s);
+  }
+  ctx.fillStyle = '#333';
+  ctx.fillRect(x + 2*s, y + 3.5*s, 1.5*s, 1.5*s);
+  ctx.fillRect(x + 5*s, y + 3.5*s, 1.5*s, 1.5*s);
+  ctx.fillStyle = C.white;
+  ctx.fillRect(x + 2*s, y + 3.5*s, 0.6*s, 0.6*s);
+  ctx.fillRect(x + 5*s, y + 3.5*s, 0.6*s, 0.6*s);
+  ctx.fillStyle = '#8B4513';
+  ctx.fillRect(x + 3*s, y + 5.5*s, 2*s, 0.5*s);
+  ctx.fillStyle = '#111';
+  ctx.fillRect(x + 1*s, y + 6.5*s, 6*s, 7*s);
+  ctx.fillRect(x + 0.5*s, y + 7*s, 7*s, 5*s);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(x + 2.5*s, y + 6.5*s, 3*s, 1*s);
+  ctx.fillStyle = '#ffd700';
+  ctx.fillRect(x + 3.5*s, y + 8*s, 1*s, 3*s);
+  ctx.fillRect(x + 2.5*s, y + 9*s, 3*s, 1*s);
+  const armSwing = Math.sin(frame * 0.12) * 1.5;
+  ctx.fillStyle = '#111';
+  ctx.fillRect(x - 0.5*s, y + 7*s + armSwing, 1.5*s, 4*s);
+  ctx.fillRect(x + 7*s, y + 7*s - armSwing, 1.5*s, 4*s);
+  ctx.fillStyle = '#ffe0bd';
+  ctx.fillRect(x - 0.5*s, y + 10.5*s + armSwing, 1.5*s, 1*s);
+  ctx.fillRect(x + 7*s, y + 10.5*s - armSwing, 1.5*s, 1*s);
+  const walk = Math.sin(frame * 0.16) * 1.5;
+  ctx.fillStyle = '#111';
+  ctx.fillRect(x + 2*s, y + 13*s + walk, 1.5*s, 2*s);
+  ctx.fillRect(x + 4.5*s, y + 13*s - walk, 1.5*s, 2*s);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(x + 1.5*s, y + 14.5*s + walk, 2*s, 1*s);
+  ctx.fillRect(x + 4*s, y + 14.5*s - walk, 2*s, 1*s);
+  if (angry) {
+    ctx.fillStyle = 'rgba(255, 200, 0, 0.15)';
+    ctx.beginPath();
+    ctx.arc(x + 4*s, y + 6*s, 25, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---- Garlic sprite ----
+function drawGarlic(x, y, frame) {
+  const s = 2;
+  const bob = Math.sin(frame * 0.08) * 2;
+  ctx.fillStyle = '#f5f5dc';
+  ctx.fillRect(x + 1*s, y + 2*s + bob, 4*s, 4*s);
+  ctx.fillRect(x + 0*s, y + 3*s + bob, 6*s, 2*s);
+  ctx.fillStyle = '#ddd8a0';
+  ctx.fillRect(x + 2*s, y + 1*s + bob, 2*s, 1.5*s);
+  ctx.fillStyle = '#e8e0c0';
+  ctx.fillRect(x + 2*s, y + 3*s + bob, 0.5*s, 3*s);
+  ctx.fillRect(x + 3.5*s, y + 3*s + bob, 0.5*s, 3*s);
+  ctx.globalAlpha = 0.4;
+  ctx.fillStyle = '#aaff44';
+  const wave = Math.sin(frame * 0.1) * 2;
+  ctx.fillRect(x - 1*s + wave, y + 0*s + bob, 1*s, 0.5*s);
+  ctx.fillRect(x + 6*s - wave, y + 1*s + bob, 1*s, 0.5*s);
+  ctx.fillRect(x + 0*s + wave, y - 1*s + bob, 1*s, 0.5*s);
+  ctx.globalAlpha = 1;
+}
+
+// ---- Map generation ----
+let map = [];
+let decorations = [];
+
+function generateMap() {
+  map = [];
+  decorations = [];
+  for (let y = 0; y < MAP_H; y++) {
+    map[y] = [];
+    for (let x = 0; x < MAP_W; x++) {
+      map[y][x] = 'grass';
+    }
+  }
+
+  // Winding paths
+  for (let p = 0; p < 2; p++) {
+    const offsetY = MAP_H * (p + 1) / 3;
+    for (let x = 0; x < MAP_W; x++) {
+      const py = Math.floor(offsetY + Math.sin(x * 0.2 + level * 0.5 + p * 2) * 4);
+      for (let dy = -1; dy <= 1; dy++) {
+        if (py + dy >= 0 && py + dy < MAP_H) map[py + dy][x] = 'path';
+      }
+    }
+  }
+  for (let p = 0; p < 2; p++) {
+    const offsetX = MAP_W * (p + 1) / 3;
+    for (let y = 0; y < MAP_H; y++) {
+      const px = Math.floor(offsetX + Math.cos(y * 0.2 + level * 0.3 + p * 2) * 3);
+      for (let dx = -1; dx <= 1; dx++) {
+        if (px + dx >= 0 && px + dx < MAP_W) map[y][px + dx] = 'path';
+      }
+    }
+  }
+
+  // Ponds
+  const ponds = [{x: 14, y: 8}, {x: 32, y: 20}];
+  if (level >= 2) ponds.push({x: 8, y: 18});
+  if (level >= 4) ponds.push({x: 36, y: 10});
+  for (const pond of ponds) {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        if (dx*dx + dy*dy*2 <= 10) {
+          const ty = pond.y + dy, tx = pond.x + dx;
+          if (ty >= 1 && ty < MAP_H-1 && tx >= 1 && tx < MAP_W-1) map[ty][tx] = 'water';
+        }
+      }
+    }
+  }
+
+  // Border trees only (NO interior trees that block movement)
+  for (let x = 0; x < MAP_W; x++) {
+    map[0][x] = 'tree';
+    map[MAP_H-1][x] = 'tree';
+  }
+  for (let y = 0; y < MAP_H; y++) {
+    map[y][0] = 'tree';
+    map[y][MAP_W-1] = 'tree';
+  }
+  // Second row of border trees for thickness
+  for (let x = 0; x < MAP_W; x++) {
+    if (Math.random() > 0.4) map[1][x] = 'tree';
+    if (Math.random() > 0.4) map[MAP_H-2][x] = 'tree';
+  }
+  for (let y = 0; y < MAP_H; y++) {
+    if (Math.random() > 0.4) map[y][1] = 'tree';
+    if (Math.random() > 0.4) map[y][MAP_W-2] = 'tree';
+  }
+
+  // Decorations (visual only, no collision)
+  const numDeco = 100 + level * 8;
+  for (let i = 0; i < numDeco; i++) {
+    const dx = Math.random() * MAP_W * TILE;
+    const dy = Math.random() * MAP_H * TILE;
+    const tileX = Math.floor(dx / TILE), tileY = Math.floor(dy / TILE);
+    if (tileY < MAP_H && tileX < MAP_W && map[tileY][tileX] === 'grass') {
+      const type = Math.random();
+      if (type < 0.55) {
+        decorations.push({ type: 'flower', x: dx, y: dy, color: [C.flower1, C.flower2, C.flower3, C.flower4][Math.floor(Math.random()*4)] });
+      } else if (type < 0.7) {
+        decorations.push({ type: 'mushroom', x: dx, y: dy });
+      } else if (type < 0.85) {
+        decorations.push({ type: 'rock', x: dx, y: dy });
+      } else {
+        // Decorative small tree (no collision)
+        decorations.push({ type: 'deco_tree', x: dx, y: dy });
+      }
+    }
+  }
+
+  // Fences
+  const fenceSpots = [
+    {sx: 6, ex: 14, y: 8}, {sx: 26, ex: 34, y: 18}
+  ];
+  for (const fs of fenceSpots) {
+    const fy = fs.y + Math.floor(Math.random() * 3);
+    for (let x = fs.sx; x < fs.ex; x++) {
+      if (fy < MAP_H && x < MAP_W && map[fy][x] === 'grass') {
+        decorations.push({ type: 'fence', x: x * TILE, y: fy * TILE });
+      }
+    }
+  }
+}
+
+function drawTile(screenX, screenY, type) {
+  switch (type) {
+    case 'grass':
+      ctx.fillStyle = C.grass2;
+      ctx.fillRect(screenX, screenY, TILE, TILE);
+      if ((screenX + screenY) % 48 < 16) {
+        ctx.fillStyle = C.grass3;
+        ctx.fillRect(screenX + 2, screenY + 2, 4, 2);
+      }
+      if ((screenX * 7 + screenY * 3) % 64 < 8) {
+        ctx.fillStyle = C.grass1;
+        ctx.fillRect(screenX + 8, screenY + 6, 3, 2);
+      }
+      break;
+    case 'path':
+      ctx.fillStyle = C.path;
+      ctx.fillRect(screenX, screenY, TILE, TILE);
+      if ((screenX + screenY) % 32 < 16) {
+        ctx.fillStyle = C.pathLight;
+        ctx.fillRect(screenX + 4, screenY + 4, 3, 2);
+      }
+      break;
+    case 'water':
+      ctx.fillStyle = C.water;
+      ctx.fillRect(screenX, screenY, TILE, TILE);
+      const shimmer = Math.sin((screenX + screenY) * 0.1 + globalFrame * 0.05) * 0.5 + 0.5;
+      ctx.fillStyle = C.waterLight;
+      ctx.globalAlpha = shimmer * 0.4;
+      ctx.fillRect(screenX + 2, screenY + 4, 6, 2);
+      ctx.globalAlpha = 1;
+      break;
+    case 'tree':
+      ctx.fillStyle = C.grass2;
+      ctx.fillRect(screenX, screenY, TILE, TILE);
+      ctx.fillStyle = C.trunk;
+      ctx.fillRect(screenX + 5, screenY + 8, 6, 8);
+      ctx.fillStyle = C.trunkDark;
+      ctx.fillRect(screenX + 5, screenY + 8, 2, 8);
+      ctx.fillStyle = C.tree2;
+      ctx.fillRect(screenX + 0, screenY + 0, 16, 10);
+      ctx.fillRect(screenX + 2, screenY - 4, 12, 6);
+      ctx.fillStyle = C.tree1;
+      ctx.fillRect(screenX + 2, screenY + 2, 6, 5);
+      ctx.fillStyle = C.grass3;
+      ctx.fillRect(screenX + 8, screenY + 1, 4, 3);
+      break;
+  }
+}
+
+function drawDecoration(d, camX, camY) {
+  const sx = d.x - camX, sy = d.y - camY;
+  if (sx < -20 || sx > LW + 20 || sy < -20 || sy > LH + 20) return;
+  switch (d.type) {
+    case 'flower':
+      ctx.fillStyle = '#2d8a1e';
+      ctx.fillRect(sx + 3, sy + 3, 2, 5);
+      ctx.fillStyle = d.color;
+      ctx.fillRect(sx + 1, sy + 0, 3, 3);
+      ctx.fillRect(sx + 4, sy + 0, 3, 3);
+      ctx.fillRect(sx + 1, sy + 3, 3, 3);
+      ctx.fillRect(sx + 4, sy + 3, 3, 3);
+      ctx.fillStyle = '#fff176';
+      ctx.fillRect(sx + 3, sy + 2, 2, 2);
+      break;
+    case 'mushroom':
+      ctx.fillStyle = C.mushroomStem;
+      ctx.fillRect(sx + 3, sy + 5, 4, 4);
+      ctx.fillStyle = C.mushroom;
+      ctx.fillRect(sx + 0, sy + 1, 10, 5);
+      ctx.fillRect(sx + 1, sy + 0, 8, 2);
+      ctx.fillStyle = C.mushroomDot;
+      ctx.fillRect(sx + 2, sy + 2, 2, 2);
+      ctx.fillRect(sx + 6, sy + 1, 2, 2);
+      break;
+    case 'rock':
+      ctx.fillStyle = C.rockDark;
+      ctx.fillRect(sx + 1, sy + 4, 8, 5);
+      ctx.fillStyle = C.rock;
+      ctx.fillRect(sx + 0, sy + 3, 9, 4);
+      ctx.fillStyle = C.rockLight;
+      ctx.fillRect(sx + 1, sy + 3, 4, 2);
+      break;
+    case 'deco_tree':
+      // Small decorative tree (no collision)
+      ctx.fillStyle = C.trunk;
+      ctx.fillRect(sx + 4, sy + 6, 4, 6);
+      ctx.fillStyle = C.tree2;
+      ctx.fillRect(sx + 0, sy + 0, 12, 8);
+      ctx.fillStyle = C.tree1;
+      ctx.fillRect(sx + 1, sy + 2, 5, 4);
+      ctx.fillStyle = C.grass3;
+      ctx.fillRect(sx + 6, sy + 1, 3, 2);
+      break;
+    case 'fence':
+      ctx.fillStyle = C.fence;
+      ctx.fillRect(sx + 0, sy + 4, TILE, 3);
+      ctx.fillRect(sx + 0, sy + 10, TILE, 3);
+      ctx.fillStyle = C.fenceDark;
+      ctx.fillRect(sx + 2, sy + 0, 3, 14);
+      ctx.fillRect(sx + 11, sy + 0, 3, 14);
+      break;
+  }
+}
+
+// ---- Stars ----
+const stars = [];
+for (let i = 0; i < 120; i++) {
+  stars.push({
+    x: Math.random(), y: Math.random() * 0.6,
+    size: Math.random() * 1.5 + 0.5,
+    twinkle: Math.random() * Math.PI * 2,
+    speed: Math.random() * 0.03 + 0.01
+  });
+}
+
+// ---- Hearts ----
+function drawHeart(x, y, size, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#ff69b4';
+  const s = size;
+  ctx.fillRect(x - 1*s, y + 0*s, 2*s, 1*s);
+  ctx.fillRect(x + 1*s, y + 0*s, 2*s, 1*s);
+  ctx.fillRect(x - 2*s, y - 1*s, 2*s, 1*s);
+  ctx.fillRect(x + 2*s, y - 1*s, 2*s, 1*s);
+  ctx.fillRect(x - 2*s, y - 2*s, 6*s, 1*s);
+  ctx.fillRect(x - 1*s, y + 1*s, 4*s, 1*s);
+  ctx.fillRect(x + 0*s, y + 2*s, 2*s, 1*s);
+  ctx.restore();
+}
+
+function drawMoon(x, y) {
+  ctx.fillStyle = '#ffeebb';
+  ctx.beginPath();
+  ctx.arc(x, y, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#0a0020';
+  ctx.beginPath();
+  ctx.arc(x + 8, y - 3, 17, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ---- Level definitions (original speeds) ----
+const LEVELS = [
+  { humans: 5,  priests: 0, garlics: 0, humanSpeed: 0.6,  priestSpeed: 0,   name: "The Meadow" },
+  { humans: 7,  priests: 0, garlics: 0, humanSpeed: 0.8,  priestSpeed: 0,   name: "The Garden" },
+  { humans: 8,  priests: 1, garlics: 0, humanSpeed: 0.9,  priestSpeed: 0.7, name: "Moonlit Path" },
+  { humans: 9,  priests: 1, garlics: 3, humanSpeed: 1.0,  priestSpeed: 0.8, name: "Garlic Field" },
+  { humans: 10, priests: 2, garlics: 3, humanSpeed: 1.0,  priestSpeed: 0.9, name: "The Village" },
+  { humans: 11, priests: 2, garlics: 5, humanSpeed: 1.1,  priestSpeed: 1.0, name: "The Church" },
+  { humans: 12, priests: 3, garlics: 5, humanSpeed: 1.2,  priestSpeed: 1.1, name: "Holy Grounds" },
+  { humans: 14, priests: 3, garlics: 7, humanSpeed: 1.3,  priestSpeed: 1.2, name: "The Cathedral" },
+  { humans: 15, priests: 4, garlics: 8, humanSpeed: 1.3,  priestSpeed: 1.3, name: "Night Market" },
+  { humans: 18, priests: 5, garlics: 10, humanSpeed: 1.4, priestSpeed: 1.4, name: "Final Dawn" },
+];
+
+// ---- Game state ----
+let globalFrame = 0;
+let score = 0;
+let totalScore = 0;
+let level = 0;
+let lives = 5;
+let maxLives = 5;
+let gameState = 'title';
+let stateTimer = 0;
+let hurtTimer = 0;
+const hearts = [];
+const particles = [];
+
+const player = { x: 0, y: 0, vx: 0, vy: 0, dir: 1, speed: 2.2 };
+let humans = [];
+let priests = [];
+let garlics = [];
+
+function spawnSafePos() {
+  let x, y, tile;
+  do {
+    x = Math.floor(Math.random() * (MAP_W - 8) + 4) * TILE;
+    y = Math.floor(Math.random() * (MAP_H - 8) + 4) * TILE;
+    tile = map[Math.floor(y/TILE)][Math.floor(x/TILE)];
+  } while (tile === 'tree' || tile === 'water');
+  return {x, y};
+}
+
+function startLevel() {
+  const L = LEVELS[Math.min(level, LEVELS.length - 1)];
+  generateMap();
+  player.x = MAP_W * TILE / 2;
+  player.y = MAP_H * TILE / 2;
+  hurtTimer = 0;
+
+  humans = [];
+  for (let i = 0; i < L.humans; i++) {
+    const pos = spawnSafePos();
+    humans.push({
+      ...pos, vx: (Math.random() - 0.5) * L.humanSpeed,
+      vy: (Math.random() - 0.5) * L.humanSpeed,
+      dir: Math.random() > 0.5 ? 1 : -1,
+      hair: C.hHair[Math.floor(Math.random() * C.hHair.length)],
+      shirt: C.hShirt[Math.floor(Math.random() * C.hShirt.length)],
+      changeTimer: Math.random() * 120 + 60,
+      caught: false, hugAnim: 0,
+      baseSpeed: L.humanSpeed
+    });
+  }
+
+  priests = [];
+  for (let i = 0; i < L.priests; i++) {
+    const pos = spawnSafePos();
+    priests.push({
+      ...pos, vx: 0, vy: 0, dir: 1,
+      speed: L.priestSpeed,
+      chaseRange: 150 + level * 10,
+      angry: false
+    });
+  }
+
+  garlics = [];
+  for (let i = 0; i < L.garlics; i++) {
+    const pos = spawnSafePos();
+    garlics.push({ ...pos, active: true });
+  }
+
+  score = 0;
+  gameState = 'playing';
+  stateTimer = 0;
+}
+
+// ---- Input ----
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+function canMoveTo(x, y, w, h) {
+  const corners = [
+    [x + 4, y + 8], [x + w - 4, y + 8],
+    [x + 4, y + h], [x + w - 4, y + h]
+  ];
+  for (const [cx, cy] of corners) {
+    const tx = Math.floor(cx / TILE), ty = Math.floor(cy / TILE);
+    if (tx < 0 || tx >= MAP_W || ty < 0 || ty >= MAP_H) return false;
+    if (map[ty][tx] === 'tree' || map[ty][tx] === 'water') return false;
+  }
+  return true;
+}
+
+function hurtPlayer() {
+  if (hurtTimer > 0) return;
+  lives--;
+  hurtTimer = 90;
+  sfxHurt();
+  for (let i = 0; i < 8; i++) {
+    particles.push({
+      x: player.x + 10, y: player.y + 10,
+      vx: (Math.random() - 0.5) * 4, vy: (Math.random() - 0.5) * 4,
+      life: 30 + Math.random() * 20, color: '#ff4444'
+    });
+  }
+  if (lives <= 0) {
+    sfxGameOver();
+    gameState = 'gameOver';
+    stateTimer = 0;
+  }
+}
+
+// ---- Update ----
+function update() {
+  globalFrame++;
+
+  if (gameState === 'title') {
+    stateTimer++;
+    if (keys[' ']) {
+      initAudio();
+      startMusic();
+      sfxStart();
+      level = 0; lives = 5; totalScore = 0;
+      startLevel();
+    }
+    return;
+  }
+  if (gameState === 'levelComplete') {
+    stateTimer++;
+    if (stateTimer > 60 && keys[' ']) {
+      level++;
+      if (level >= LEVELS.length) { gameState = 'title'; stateTimer = 0; }
+      else { sfxStart(); startLevel(); }
+    }
+    return;
+  }
+  if (gameState === 'gameOver') {
+    stateTimer++;
+    if (stateTimer > 60 && keys[' ']) { gameState = 'title'; stateTimer = 0; }
+    return;
+  }
+
+  if (hurtTimer > 0) hurtTimer--;
+
+  player.vx = 0; player.vy = 0;
+  if (keys['ArrowLeft'])  player.vx = -player.speed;
+  if (keys['ArrowRight']) player.vx = player.speed;
+  if (keys['ArrowUp'])    player.vy = -player.speed;
+  if (keys['ArrowDown'])  player.vy = player.speed;
+  if (player.vx && player.vy) { player.vx *= 0.707; player.vy *= 0.707; }
+  if (player.vx > 0) player.dir = 1;
+  if (player.vx < 0) player.dir = -1;
+
+  const newX = player.x + player.vx;
+  const newY = player.y + player.vy;
+  if (canMoveTo(newX, player.y, 20, 32)) player.x = newX;
+  if (canMoveTo(player.x, newY, 20, 32)) player.y = newY;
+  player.x = Math.max(TILE*2, Math.min(player.x, (MAP_W - 3) * TILE));
+  player.y = Math.max(TILE*2, Math.min(player.y, (MAP_H - 3) * TILE));
+
+  for (const h of humans) {
+    if (h.caught) { h.hugAnim++; continue; }
+    h.changeTimer--;
+    if (h.changeTimer <= 0) {
+      h.vx = (Math.random() - 0.5) * h.baseSpeed;
+      h.vy = (Math.random() - 0.5) * h.baseSpeed;
+      h.changeTimer = Math.random() * 120 + 60;
+    }
+    if (h.vx > 0) h.dir = 1;
+    if (h.vx < 0) h.dir = -1;
+    const nx = h.x + h.vx, ny = h.y + h.vy;
+    if (canMoveTo(nx, h.y, 16, 30)) h.x = nx; else h.vx *= -1;
+    if (canMoveTo(h.x, ny, 16, 30)) h.y = ny; else h.vy *= -1;
+    h.x = Math.max(TILE*2, Math.min(h.x, (MAP_W - 3) * TILE));
+    h.y = Math.max(TILE*2, Math.min(h.y, (MAP_H - 3) * TILE));
+
+    const dx = player.x - h.x, dy = player.y - h.y;
+    if (Math.abs(dx) < 20 && Math.abs(dy) < 24) {
+      h.caught = true; h.hugAnim = 0; score++; totalScore++;
+      for (let i = 0; i < 5; i++) {
+        hearts.push({ x: h.x + 8, y: h.y - 4,
+          vx: (Math.random() - 0.5) * 2, vy: -Math.random() * 2 - 1,
+          life: 60 + Math.random() * 30 });
+      }
+      if (humans.filter(h => !h.caught).length === 0) {
+        sfxLevelComplete(); gameState = 'levelComplete'; stateTimer = 0;
+      } else { sfxHug(); }
+    }
+  }
+
+  for (const p of priests) {
+    const dx = player.x - p.x, dy = player.y - p.y;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    if (dist < p.chaseRange) {
+      p.angry = true;
+      const ang = Math.atan2(dy, dx);
+      p.vx = Math.cos(ang) * p.speed;
+      p.vy = Math.sin(ang) * p.speed;
+    } else {
+      p.angry = false;
+      if (globalFrame % 120 < 2) {
+        p.vx = (Math.random() - 0.5) * p.speed * 0.5;
+        p.vy = (Math.random() - 0.5) * p.speed * 0.5;
+      }
+    }
+    if (p.vx > 0) p.dir = 1;
+    if (p.vx < 0) p.dir = -1;
+    const nx = p.x + p.vx, ny = p.y + p.vy;
+    if (canMoveTo(nx, p.y, 16, 30)) p.x = nx; else p.vx *= -1;
+    if (canMoveTo(p.x, ny, 16, 30)) p.y = ny; else p.vy *= -1;
+    p.x = Math.max(TILE*2, Math.min(p.x, (MAP_W - 3) * TILE));
+    p.y = Math.max(TILE*2, Math.min(p.y, (MAP_H - 3) * TILE));
+    if (Math.abs(dx) < 18 && Math.abs(dy) < 22) hurtPlayer();
+  }
+
+  for (const g of garlics) {
+    if (!g.active) continue;
+    const dx = player.x - g.x, dy = player.y - g.y;
+    if (Math.abs(dx) < 16 && Math.abs(dy) < 20) {
+      hurtPlayer(); g.active = false;
+      for (let i = 0; i < 6; i++) {
+        particles.push({ x: g.x + 6, y: g.y + 4,
+          vx: (Math.random() - 0.5) * 3, vy: -Math.random() * 2 - 0.5,
+          life: 40 + Math.random() * 20, color: '#aaff44' });
+      }
+    }
+  }
+
+  for (let i = hearts.length - 1; i >= 0; i--) {
+    const h = hearts[i];
+    h.x += h.vx; h.y += h.vy; h.vy -= 0.02; h.life--;
+    if (h.life <= 0) hearts.splice(i, 1);
+  }
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+// ---- Draw HUD ----
+function drawHUD() {
+  const L = LEVELS[Math.min(level, LEVELS.length - 1)];
+  const pad = 6;
+  ctx.fillStyle = 'rgba(10, 0, 30, 0.7)';
+  ctx.fillRect(0, 0, LW, 22);
+  ctx.fillStyle = 'rgba(106, 27, 154, 0.5)';
+  ctx.fillRect(0, 21, LW, 1);
+
+  ctx.font = '9px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ce93d8';
+  ctx.fillText(`Lv ${level + 1}: ${L.name}`, pad, 14);
+
+  // Hearts for lives
+  const heartStartX = 100;
+  for (let i = 0; i < maxLives; i++) {
+    const hx = heartStartX + i * 12;
+    if (i < lives) {
+      drawHeart(hx + 4, 12, 1.5, 1);
+    } else {
+      ctx.fillStyle = 'rgba(100, 50, 80, 0.5)';
+      ctx.fillRect(hx + 1, 8, 6, 6);
+    }
+  }
+
+  ctx.fillStyle = '#ffd700';
+  ctx.textAlign = 'center';
+  ctx.fillText(`Hugs: ${totalScore}`, LW / 2, 14);
+
+  const remaining = humans.filter(h => !h.caught).length;
+  ctx.fillStyle = '#f8c8dc';
+  ctx.textAlign = 'right';
+  ctx.fillText(`Friends left: ${remaining}`, LW - pad, 14);
+  ctx.textAlign = 'left';
+
+  if (priests.length > 0) {
+    const hasPriestNear = priests.some(p => {
+      const dx = player.x - p.x, dy = player.y - p.y;
+      return Math.sqrt(dx*dx + dy*dy) < 200;
+    });
+    if (hasPriestNear && globalFrame % 40 < 20) {
+      ctx.fillStyle = 'rgba(255, 50, 50, 0.3)';
+      ctx.fillRect(0, 0, LW, 2);
+      ctx.fillRect(0, LH - 2, LW, 2);
+      ctx.fillRect(0, 0, 2, LH);
+      ctx.fillRect(LW - 2, 0, 2, LH);
+    }
+  }
+}
+
+// ---- Render ----
+function render() {
+  ctx.clearRect(0, 0, DW, DH);
+  ctx.save();
+  ctx.scale(SCALE, SCALE);
+
+  if (gameState === 'title') {
+    const grad = ctx.createLinearGradient(0, 0, 0, LH);
+    grad.addColorStop(0, '#0a0020');
+    grad.addColorStop(0.5, '#1a0a3e');
+    grad.addColorStop(1, '#2a1550');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, LW, LH);
+    drawMoon(LW - 60, 40);
+    for (const star of stars) {
+      const brightness = Math.sin(globalFrame * star.speed + star.twinkle) * 0.3 + 0.7;
+      ctx.fillStyle = `rgba(255,255,220,${brightness})`;
+      ctx.fillRect(star.x * LW, star.y * LH, star.size, star.size);
+    }
+    drawVampy(LW/2 - 12, LH/2 - 50, globalFrame, 1, false);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff69b4';
+    ctx.font = 'bold 24px Courier New';
+    ctx.fillText("Vampy's Hug Catch!", LW/2, LH/2 - 70);
+    ctx.fillStyle = '#f8c8dc';
+    ctx.font = '10px Courier New';
+    ctx.fillText('Help cute Vampy hug all her friends!', LW/2, LH/2 + 15);
+    ctx.fillStyle = '#ce93d8';
+    ctx.font = '8px Courier New';
+    ctx.fillText('Use ARROW KEYS to move', LW/2, LH/2 + 32);
+    ctx.fillText('Watch out for priests and garlic!', LW/2, LH/2 + 44);
+    if (globalFrame % 60 < 40) {
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '11px Courier New';
+      ctx.fillText('Press SPACE to start!', LW/2, LH/2 + 70);
+    }
+    if (globalFrame % 15 === 0) {
+      hearts.push({ x: Math.random() * LW, y: LH + 5,
+        vx: (Math.random() - 0.5) * 1, vy: -Math.random() * 1 - 0.5, life: 150 });
+    }
+    for (let i = hearts.length - 1; i >= 0; i--) {
+      const h = hearts[i];
+      h.x += h.vx; h.y += h.vy; h.life--;
+      if (h.life <= 0) { hearts.splice(i, 1); continue; }
+      drawHeart(h.x, h.y, 1.5, Math.min(1, h.life / 30));
+    }
+    ctx.textAlign = 'left';
+    ctx.restore();
+    return;
+  }
+
+  if (gameState === 'gameOver') {
+    const grad = ctx.createLinearGradient(0, 0, 0, LH);
+    grad.addColorStop(0, '#200010');
+    grad.addColorStop(1, '#0a0020');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, LW, LH);
+    for (const star of stars) {
+      const brightness = Math.sin(globalFrame * star.speed + star.twinkle) * 0.3 + 0.5;
+      ctx.fillStyle = `rgba(255,255,220,${brightness})`;
+      ctx.fillRect(star.x * LW, star.y * LH, star.size, star.size);
+    }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ce93d8';
+    ctx.font = '20px Courier New';
+    ctx.fillText('Oh no! Vampy is tired!', LW/2, LH/2 - 20);
+    ctx.fillStyle = '#f8c8dc';
+    ctx.font = '11px Courier New';
+    ctx.fillText(`You gave ${totalScore} hugs total!`, LW/2, LH/2 + 8);
+    ctx.fillText(`You reached Level ${level + 1}!`, LW/2, LH/2 + 24);
+    if (stateTimer > 60 && globalFrame % 60 < 40) {
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '10px Courier New';
+      ctx.fillText('Press SPACE to try again!', LW/2, LH/2 + 50);
+    }
+    ctx.textAlign = 'left';
+    ctx.restore();
+    return;
+  }
+
+  // ---- Playing / LevelComplete ----
+  let camX = player.x - LW / 2 + 10;
+  let camY = player.y - LH / 2 + 16;
+  camX = Math.max(0, Math.min(camX, MAP_W * TILE - LW));
+  camY = Math.max(0, Math.min(camY, MAP_H * TILE - LH));
+
+  const grad = ctx.createLinearGradient(0, 0, 0, LH);
+  grad.addColorStop(0, '#0a0020');
+  grad.addColorStop(0.4, '#1a0a3e');
+  grad.addColorStop(1, '#2a1550');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, LW, LH);
+
+  drawMoon(LW - 50, 35);
+
+  for (const star of stars) {
+    const brightness = Math.sin(globalFrame * star.speed + star.twinkle) * 0.3 + 0.7;
+    ctx.fillStyle = `rgba(255,255,220,${brightness})`;
+    ctx.fillRect(star.x * LW, star.y * LH, star.size, star.size);
+  }
+
+  const startTX = Math.floor(camX / TILE);
+  const startTY = Math.floor(camY / TILE);
+  const endTX = Math.min(MAP_W, startTX + Math.ceil(LW / TILE) + 2);
+  const endTY = Math.min(MAP_H, startTY + Math.ceil(LH / TILE) + 2);
+  for (let ty = startTY; ty < endTY; ty++) {
+    for (let tx = startTX; tx < endTX; tx++) {
+      if (ty >= 0 && ty < MAP_H && tx >= 0 && tx < MAP_W) {
+        drawTile(tx * TILE - camX, ty * TILE - camY, map[ty][tx]);
+      }
+    }
+  }
+
+  ctx.fillStyle = 'rgba(10, 0, 40, 0.2)';
+  ctx.fillRect(0, 0, LW, LH);
+
+  const glowGrad = ctx.createRadialGradient(
+    player.x - camX + 10, player.y - camY + 16, 8,
+    player.x - camX + 10, player.y - camY + 16, 80
+  );
+  glowGrad.addColorStop(0, 'rgba(200, 100, 255, 0.18)');
+  glowGrad.addColorStop(1, 'rgba(200, 100, 255, 0)');
+  ctx.fillStyle = glowGrad;
+  ctx.fillRect(0, 0, LW, LH);
+
+  for (const d of decorations) drawDecoration(d, camX, camY);
+
+  for (const g of garlics) {
+    if (!g.active) continue;
+    drawGarlic(g.x - camX, g.y - camY, globalFrame);
+  }
+
+  const entities = [];
+  entities.push({ type: 'player', y: player.y });
+  for (const h of humans) {
+    if (!h.caught || h.hugAnim < 80) entities.push({ type: 'human', data: h, y: h.y });
+  }
+  for (const p of priests) entities.push({ type: 'priest', data: p, y: p.y });
+  entities.sort((a, b) => a.y - b.y);
+
+  for (const e of entities) {
+    if (e.type === 'player') {
+      drawVampy(player.x - camX, player.y - camY, globalFrame, player.dir, hurtTimer > 0);
+    } else if (e.type === 'human') {
+      const h = e.data;
+      if (h.caught) {
+        ctx.globalAlpha = Math.max(0, 1 - h.hugAnim / 80);
+        const bounce = Math.sin(h.hugAnim * 0.2) * 3;
+        drawHuman(h.x - camX, h.y - camY + bounce, globalFrame, h.hair, h.shirt, h.dir);
+        ctx.globalAlpha = 1;
+      } else {
+        drawHuman(h.x - camX, h.y - camY, globalFrame, h.hair, h.shirt, h.dir);
+        const dx = player.x - h.x, dy = player.y - h.y;
+        if (dx*dx + dy*dy < 80*80) {
+          ctx.fillStyle = '#ffeb3b';
+          ctx.font = '8px Courier New';
+          ctx.fillText('!', h.x - camX + 6, h.y - camY - 4);
+        }
+      }
+    } else if (e.type === 'priest') {
+      const p = e.data;
+      drawPriest(p.x - camX, p.y - camY, globalFrame, p.dir, p.angry);
+      if (p.angry) {
+        ctx.fillStyle = '#ff4444';
+        ctx.font = 'bold 9px Courier New';
+        const bobble = Math.sin(globalFrame * 0.2) * 2;
+        ctx.fillText('!!', p.x - camX + 2, p.y - camY - 10 + bobble);
+      }
+    }
+  }
+
+  for (const h of hearts) {
+    const alpha = Math.min(1, h.life / 20);
+    drawHeart(h.x - camX, h.y - camY, 1.5, alpha);
+  }
+
+  for (const p of particles) {
+    ctx.globalAlpha = Math.min(1, p.life / 15);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - camX, p.y - camY, 2, 2);
+  }
+  ctx.globalAlpha = 1;
+
+  drawHUD();
+
+  if (gameState === 'levelComplete') {
+    ctx.fillStyle = `rgba(40, 0, 60, ${Math.min(0.75, stateTimer * 0.015)})`;
+    ctx.fillRect(0, 0, LW, LH);
+    if (stateTimer > 20) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff69b4';
+      ctx.font = '20px Courier New';
+      ctx.fillText('All friends hugged!', LW/2, LH/2 - 25);
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '12px Courier New';
+      ctx.fillText(`Level ${level + 1} complete!`, LW/2, LH/2);
+      ctx.fillStyle = '#f8c8dc';
+      ctx.font = '10px Courier New';
+      ctx.fillText(`${score} hugs this level  |  ${totalScore} total`, LW/2, LH/2 + 18);
+      if (level + 1 < LEVELS.length) {
+        const next = LEVELS[level + 1];
+        ctx.fillStyle = '#ce93d8';
+        ctx.font = '8px Courier New';
+        ctx.fillText(`Next: ${next.name}`, LW/2, LH/2 + 34);
+        if (next.priests > 0 && LEVELS[level].priests === 0) {
+          ctx.fillStyle = '#ffeb3b';
+          ctx.fillText('Warning: Priests ahead! Avoid them!', LW/2, LH/2 + 46);
+        }
+        if (next.garlics > 0 && LEVELS[level].garlics === 0) {
+          ctx.fillStyle = '#aaff44';
+          ctx.fillText('Warning: Watch out for garlic!', LW/2, LH/2 + 46);
+        }
+      } else {
+        ctx.fillStyle = '#ffd700';
+        ctx.font = '12px Courier New';
+        ctx.fillText('You finished all levels!', LW/2, LH/2 + 36);
+      }
+      if (stateTimer > 60 && globalFrame % 60 < 40) {
+        ctx.fillStyle = '#ffd700';
+        ctx.font = '10px Courier New';
+        ctx.fillText('Press SPACE to continue!', LW/2, LH/2 + 65);
+      }
+      if (stateTimer % 6 === 0) {
+        hearts.push({ x: Math.random() * LW + camX, y: LH + camY,
+          vx: (Math.random() - 0.5) * 2, vy: -Math.random() * 2 - 1, life: 120 });
+      }
+      ctx.textAlign = 'left';
+    }
+  }
+
+  ctx.restore();
+}
+
+// ---- Game loop ----
+function gameLoop() {
+  update();
+  render();
+  requestAnimationFrame(gameLoop);
+}
+gameLoop();
+</script>
+</body>
+</html>
